@@ -6,8 +6,8 @@
 #   · 不需要 .NET SDK / 源码 / 私有仓库权限，谁都能构建
 #   · 镜像内容 == 官网安装包内容，便于核对
 #
-# 基底：mcr.microsoft.com/dotnet/runtime-deps:10.0-bookworm-slim
-#       = Debian 12 (bookworm) slim + .NET 自包含程序所需的原生依赖
+# 基底：mcr.microsoft.com/dotnet/runtime-deps:10.0-noble
+#       = Ubuntu 24.04 LTS (noble) + .NET 自包含程序所需的原生依赖
 #         (glibc / libssl3 / libicu / zlib / krb5)。
 #       VirtuaMesh 服务端是 self-contained 发布（自带 .NET 运行时），
 #       所以只需要这些系统库，不需要 aspnet 镜像。
@@ -16,7 +16,7 @@
 #       （ARM64 服务器请走源码构建或等官方出 arm64 包，不要在 amd64 镜像上跑 QEMU。）
 # =============================================================================
 
-ARG BASE_IMAGE=mcr.microsoft.com/dotnet/runtime-deps:10.0-bookworm-slim
+ARG BASE_IMAGE=mcr.microsoft.com/dotnet/runtime-deps:10.0-noble
 FROM ${BASE_IMAGE}
 
 ARG VM_VERSION=unknown
@@ -31,7 +31,7 @@ LABEL org.opencontainers.image.title="VirtuaMesh Server" \
       org.opencontainers.image.source="https://github.com/virtuamesh/virtuamesh-server" \
       org.opencontainers.image.vendor="VirtuaMesh" \
       org.opencontainers.image.licenses="LicenseRef-VirtuaMesh-EULA" \
-      org.opencontainers.image.base.name="docker.io/library/debian:bookworm-slim"
+      org.opencontainers.image.base.name="docker.io/library/ubuntu:noble"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     ASPNETCORE_ENVIRONMENT=Production \

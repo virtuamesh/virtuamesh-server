@@ -5,7 +5,7 @@
 把 **VirtuaMesh 服务端**（控制面 API + 内嵌 DERP 中继 + STUN）打包成可直接运行的 Docker 镜像。
 
 - 镜像内容来自 **官网下载页的官方安装包** `virtuamesh-server-linux-x64.tar.gz`，不在容器里编译源码，也不包含本仓库以外的任何私货。
-- 基底是 **Debian 12 (bookworm) slim**（`mcr.microsoft.com/dotnet/runtime-deps:10.0-bookworm-slim`）。VirtuaMesh 服务端是 self-contained 发布，自带 .NET 运行时，镜像只补 glibc / OpenSSL / ICU 等系统依赖。
+- 基底是 **Ubuntu 24.04 LTS (noble)**（`mcr.microsoft.com/dotnet/runtime-deps:10.0-noble`，即 .NET 10 官方 runtime-deps 默认镜像）。VirtuaMesh 服务端是 self-contained 发布，自带 .NET 运行时，镜像只补 glibc / OpenSSL / ICU 等系统依赖。
 - 每天自动检查官网版本，有新版本就重新构建并推送到 Docker Hub（见「自动发布」）。
 
 ```bash
