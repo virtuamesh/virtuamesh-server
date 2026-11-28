@@ -327,7 +327,8 @@ VM_TAG=1.0.20261122.222600 docker compose up -d
 6. **冒烟测试**：临时起容器，轮询 `http://127.0.0.1:18080/health`，120 秒不通则构建失败（不会推坏镜像）。
 7. **发版**：`gh release create v<版本>`，正文含拉取命令与安装包校验和。
 
-需要的 Secrets：`DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`（Docker Hub → Account Settings → Security → New Access Token，权限 Read & Write）。
+需要的 Secrets：`DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`（**Access Token，不是密码**；权限 Read & Write）。
+命名空间不是 `virtuamesh` 时，在仓库 Variables 里加 `DOCKERHUB_NAMESPACE`（workflow 会用它替换默认值），无需改代码。
 
 本地手动构建：
 

@@ -43,7 +43,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  IMAGE: virtuamesh/virtuamesh-server
+  # 命名空间默认 virtuamesh；账号不同就用仓库变量 DOCKERHUB_NAMESPACE 覆盖（Settings → Variables）
+  IMAGE: ${{ vars.DOCKERHUB_NAMESPACE || 'virtuamesh' }}/virtuamesh-server
   GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/virtuamesh-server
 
 jobs:
@@ -82,6 +83,8 @@ jobs:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'false' }}
           PINNED: ${{ (github.event_name == 'workflow_dispatch' && inputs.version != '') || github.ref_type == 'tag' }}
           HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           INPUT_PUSH: ${{ inputs.push_image }}
@@ -111,8 +114,15 @@ jobs:
             exit 0
           fi
 
-          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-            "https://hub.docker.com/v2/repositories/${IMAGE}/tags/${VERSION}" || echo "000")
+          # 有凭据就带认证查询：私有仓库匿名查询会 404，导致每轮都误判为「不存在」
+          if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+              -u "${DOCKERHUB_USERNAME}:${DOCKERHUB_TOKEN}" \
+              "https://hub.docker.com/v2/repositories/${IMAGE}/tags/${VERSION}" || echo "000")
+          else
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+              "https://hub.docker.com/v2/repositories/${IMAGE}/tags/${VERSION}" || echo "000")
+          fi
 
           # 验证模式下即使镜像已存在也要构建，否则冒烟测试无对象可跑
           if [ "${code}" = "200" ] && [ "${FORCE}" != "true" ] && [ "${PINNED}" != "true" ] && [ "${can_push}" = "true" ]; then
