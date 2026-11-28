@@ -100,6 +100,19 @@ jobs:
 
           # ---- 是否允许推送镜像 ---------------------------------------------
           # 规则：有 Docker Hub 凭据 + 非「推 main 分支」+ 手动触发时未取消勾选
+          # ---- 发布意图但缺凭据：直接失败，避免「成功但什么都没发」 --------
+          push_intent=false
+          if [ "${EVENT}" = "schedule" ] || [ "${REF_TYPE}" = "tag" ]; then
+            push_intent=true
+          fi
+          if [ "${EVENT}" = "workflow_dispatch" ] && [ "${INPUT_PUSH}" != "false" ]; then
+            push_intent=true
+          fi
+          if [ "${push_intent}" = "true" ] && [ "${HAS_DOCKERHUB}" != "true" ]; then
+            echo "::error title=缺少 Docker Hub 凭据::本次是发布运行（event=${EVENT}），但 secrets.DOCKERHUB_TOKEN 读不到值。请到 Settings → Secrets and variables → Actions → Secrets 页签添加 DOCKERHUB_USERNAME 和 DOCKERHUB_TOKEN。"
+            exit 1
+          fi
+
           can_push=true
           if [ "${HAS_DOCKERHUB}" != "true" ]; then
             can_push=false
