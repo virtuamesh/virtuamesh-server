@@ -1,4 +1,12 @@
-# 构建上下文里只需要这两个文件，tar 包在构建时从官网下载
-Dockerfile
-docker-entrypoint.sh
-.dockerignore
+# 注意：.dockerignore 是「排除」列表，不是白名单。
+# Dockerfile 与 docker-entrypoint.sh 必须留在上下文里（COPY 需要）。
+.git
+.github
+README.md
+NOTICE.md
+LICENSE
+.env.example
+docker-compose.yml
+scripts
+data
+build.log
