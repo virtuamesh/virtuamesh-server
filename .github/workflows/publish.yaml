@@ -70,10 +70,17 @@ jobs:
         run: |
           set -euo pipefail
           pin="${PIN_VERSION#v}"
+          set +e
           if [ -n "${pin}" ]; then
-            python3 scripts/resolve-release.py --version "${pin}" --hash
+            python3 scripts/resolve-release.py --version "${pin}" --hash 2>&1 | tee resolve.log
           else
-            python3 scripts/resolve-release.py --hash
+            python3 scripts/resolve-release.py --hash 2>&1 | tee resolve.log
+          fi
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "${rc}" != "0" ]; then
+            echo "::error title=resolve-release failed::$(tail -n 15 resolve.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+            exit "${rc}"
           fi
 
       - name: 判断是否需要构建
