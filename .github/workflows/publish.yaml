@@ -179,8 +179,10 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: 登录 GHCR
+      # GHCR 是备线：组织未开放 GITHUB_TOKEN 写包权限时会 403，不应拖垮 Docker Hub 发布
+      - name: 登录 GHCR（可选）
         if: needs.check.outputs.can_push == 'true'
+        continue-on-error: true
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -202,36 +204,15 @@ jobs:
             echo "${IMAGE}:${VERSION}"
             echo "${IMAGE}:${minor}"
             echo "${IMAGE}:latest"
+            echo "EOF"
+            echo "ghcr_tags<<EOF"
             echo "${GHCR_IMAGE}:${VERSION}"
             echo "${GHCR_IMAGE}:latest"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
           echo "minor=${minor}" >> "$GITHUB_OUTPUT"
 
-      - name: 构建并推送（linux/amd64）
-        if: needs.check.outputs.can_push == 'true'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          build-args: |
-            VM_VERSION=${{ needs.check.outputs.version }}
-            VM_SERVER_URL=${{ needs.check.outputs.server_url }}
-            VM_WEB_URL=${{ needs.check.outputs.web_url }}
-            VM_SHA256=${{ needs.check.outputs.sha256 }}
-          labels: |
-            org.opencontainers.image.version=${{ needs.check.outputs.version }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          provenance: true
-          sbom: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      # 无 registry 凭据时的验证构建：产物留在 runner 本地，只用于冒烟测试
-      - name: 构建镜像（验证模式，不推送）
-        if: needs.check.outputs.can_push != 'true'
+      - name: 构建镜像（本地，用于冒烟）
         env:
           VERSION: ${{ needs.check.outputs.version }}
           SERVER_URL: ${{ needs.check.outputs.server_url }}
@@ -275,6 +256,45 @@ jobs:
           fi
           docker logs smoke | tail -n 40
           docker rm -f smoke
+
+      - name: 构建并推送（linux/amd64）
+        if: needs.check.outputs.can_push == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VM_VERSION=${{ needs.check.outputs.version }}
+            VM_SERVER_URL=${{ needs.check.outputs.server_url }}
+            VM_WEB_URL=${{ needs.check.outputs.web_url }}
+            VM_SHA256=${{ needs.check.outputs.sha256 }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # 无 registry 凭据时的验证构建：产物留在 runner 本地，只用于冒烟测试
+
+      - name: 同步推送到 GHCR（可选，失败不影响 Docker Hub）
+        if: needs.check.outputs.can_push == 'true'
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.ghcr_tags }}
+          build-args: |
+            VM_VERSION=${{ needs.check.outputs.version }}
+            VM_SERVER_URL=${{ needs.check.outputs.server_url }}
+            VM_WEB_URL=${{ needs.check.outputs.web_url }}
+            VM_SHA256=${{ needs.check.outputs.sha256 }}
+          cache-from: type=gha
 
       - name: 创建 GitHub Release
         if: needs.check.outputs.can_push == 'true'
