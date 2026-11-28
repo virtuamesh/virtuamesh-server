@@ -3,6 +3,7 @@
 .git
 .github
 README.md
+DOCKERHUB.md
 NOTICE.md
 LICENSE
 .env.example

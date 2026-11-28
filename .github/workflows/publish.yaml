@@ -31,6 +31,11 @@ on:
   push:
     branches:
       - main
+    # 只有构建相关内容变更才触发验证构建，改文档不再白跑一次 66MB 下载
+    paths:
+      - "Dockerfile"
+      - "docker-entrypoint.sh"
+      - ".github/workflows/**"
     tags:
       - "v*"
 
