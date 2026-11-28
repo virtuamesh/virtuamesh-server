@@ -1,0 +1,67 @@
+# =============================================================================
+# VirtuaMesh Server · Docker Compose（单机版：SQLite + 内嵌 DERP + STUN）
+# -----------------------------------------------------------------------------
+# 用法：
+#   cp .env.example .env      # 至少改 VIRTUAMESH_HOSTNAME / VIRTUAMESH_PUBLIC_IP
+#   docker compose up -d
+#   docker compose logs -f server
+#
+# 首次启动会自动：
+#   · 生成 JWT 密钥（持久化到 ./data/secrets/jwt.key）
+#   · 生成自签 TLS 证书（持久化到 ./data/certs/self-signed.pfx）
+#   · 生成 SQLite 库、初始化表结构、创建管理员
+# 管理员初始密码：.env 里指定了就用指定的，否则随机生成并打印在日志里。
+# =============================================================================
+name: virtuamesh-server
+
+services:
+  server:
+    image: ${VM_IMAGE:-virtuamesh/virtuamesh-server}:${VM_TAG:-latest}
+    container_name: virtuamesh-server
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+
+      # ---- 对外身份 -----------------------------------------------------------
+      # 客户端会拿这个域名/IP 去连内嵌中继与 STUN，必须是公网可达地址
+      VIRTUAMESH_HOSTNAME: ${VIRTUAMESH_HOSTNAME:-localhost}
+      # 服务器在 NAT 后面时填公网 IP（STUN 用它做地址反射）
+      VIRTUAMESH_PUBLIC_IP: ${VIRTUAMESH_PUBLIC_IP:-}
+
+      # ---- 密钥 ---------------------------------------------------------------
+      # 留空 = 自动生成并持久化到 /data/secrets/jwt.key
+      VIRTUAMESH_JWT_KEY: ${VIRTUAMESH_JWT_KEY:-}
+      # 管理员账号（首次建库时生效；库里已存在则不再覆盖）
+      VIRTUAMESH_ADMIN_EMAIL: ${VIRTUAMESH_ADMIN_EMAIL:-admin@virtuamesh.com}
+      VIRTUAMESH_ADMIN_PASSWORD: ${VIRTUAMESH_ADMIN_PASSWORD:-}
+
+      # ---- 数据库（默认 SQLite，多实例请改 MySQL，见 README） ------------------
+      # Database__Provider: MySQL
+      # Database__ConnectionString: "Server=mysql;Port=3306;Database=virtuamesh;User Id=virtuamesh;Password=...;Charset=utf8mb4;SslMode=None;AllowPublicKeyRetrieval=True;"
+
+      # ---- 正式证书（可选） ---------------------------------------------------
+      # VIRTUAMESH_CERT_PFX: /data/certs/virtuamesh.pfx
+      # VIRTUAMESH_CERT_PASSWORD: ${CERT_PASSWORD:-}
+
+      # ---- 日志 ---------------------------------------------------------------
+      VIRTUAMESH_LOG_TO_FILE: "false"
+      VIRTUAMESH_LOG_RETENTION_DAYS: "30"
+    volumes:
+      - ./data:/data
+    ports:
+      - "${HTTP_PORT:-58080}:58080"        # HTTP（会 307 跳到 HTTPS）
+      - "${HTTPS_PORT:-58443}:58443"       # HTTPS：Web 管理台 / REST / gRPC over TLS
+      - "50443:50443"                      # gRPC（h2c，客户端注册 / 心跳）
+      - "50444:50444"                      # DERP WebSocket（HTTPS，HTTP/1.1）
+      - "${DERP_PORT:-8443}:8443"           # 内嵌 DERP 中继（明文 WS）
+      - "53478:53478/tcp"                  # STUN over TCP
+      - "53478:53478/udp"                  # STUN over UDP（NAT 穿透，必须放行）
+      - "53578:53578"                      # STUN 健康检查端口
+      - "51820:51820/udp"                  # P2P / WireGuard（可选）
+    stop_grace_period: 30s
+
+# 说明：
+# 1) 只想给内网用：去掉 50443/50444/53478/51820 的映射，只留 58443 走反向代理。
+# 2) 挂了 Nginx/CDN 在 443：把 58080/58443 只映射到回环（127.0.0.1:58080:58080），
+#    由反代终结 TLS 再转发；此时 VIRTUAMESH_HOSTNAME 仍要填对外域名。
+# 3) 多实例（HA）必须：外置 MySQL + Redis，且所有实例共用同一份 VIRTUAMESH_JWT_KEY。

@@ -1,0 +1,4 @@
+# 构建上下文里只需要这两个文件，tar 包在构建时从官网下载
+Dockerfile
+docker-entrypoint.sh
+.dockerignore

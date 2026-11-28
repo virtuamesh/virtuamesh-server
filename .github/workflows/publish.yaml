@@ -1,0 +1,287 @@
+name: publish-docker-image
+
+# =============================================================================
+# 每天检查官方下载页是否有新版本；有则构建并推送镜像 + 建 GitHub Release。
+#   · 定时：03:20 UTC（北京 11:20），错开整点，减少对象存储/COS 峰值
+#   · 手动：可指定版本号、可强制重建、可只验证不推送
+#   · 打 tag：v1.0.20261122.222600 → 构建该版本（钉版本发布）
+#   · 推 main：**只做验证构建 + 冒烟，绝不推送镜像**
+# 需要的仓库 Secrets：
+#   DOCKERHUB_USERNAME / DOCKERHUB_TOKEN   （Docker Hub 访问令牌，Read & Write）
+#   —— 没配也不会失败：自动降级为「构建 + 冒烟」的验证模式，方便首次跑通
+# =============================================================================
+
+on:
+  schedule:
+    - cron: "20 3 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "指定版本号（如 1.0.20261122.222600；留空=跟随下载页最新）"
+        required: false
+        default: ""
+      force:
+        description: "即使 Docker Hub 已有同版本 tag 也重新构建"
+        type: boolean
+        default: false
+      push_image:
+        description: "构建成功后推送到 Docker Hub / GHCR（取消勾选=只构建+冒烟）"
+        type: boolean
+        default: true
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+permissions:
+  contents: write # 创建 GitHub Release
+  packages: write # 推 GHCR
+
+concurrency:
+  group: publish-docker-image
+  cancel-in-progress: false
+
+env:
+  IMAGE: virtuamesh/virtuamesh-server
+  GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/virtuamesh-server
+
+jobs:
+  check:
+    name: 检查上游版本
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      server_url: ${{ steps.resolve.outputs.server_url }}
+      web_url: ${{ steps.resolve.outputs.web_url }}
+      sha256: ${{ steps.resolve.outputs.sha256 }}
+      build: ${{ steps.decide.outputs.build }}
+      reason: ${{ steps.decide.outputs.reason }}
+      can_push: ${{ steps.decide.outputs.can_push }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 解析官方下载页
+        id: resolve
+        env:
+          # tag 触发时按 tag 钉版本；手动触发按输入；其余跟最新
+          PIN_VERSION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || inputs.version }}
+        run: |
+          set -euo pipefail
+          pin="${PIN_VERSION#v}"
+          if [ -n "${pin}" ]; then
+            python3 scripts/resolve-release.py --version "${pin}" --hash
+          else
+            python3 scripts/resolve-release.py --hash
+          fi
+
+      - name: 判断是否需要构建
+        id: decide
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'false' }}
+          PINNED: ${{ (github.event_name == 'workflow_dispatch' && inputs.version != '') || github.ref_type == 'tag' }}
+          HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_PUSH: ${{ inputs.push_image }}
+        run: |
+          set -euo pipefail
+
+          # ---- 是否允许推送镜像 ---------------------------------------------
+          # 规则：有 Docker Hub 凭据 + 非「推 main 分支」+ 手动触发时未取消勾选
+          can_push=true
+          if [ "${HAS_DOCKERHUB}" != "true" ]; then
+            can_push=false
+            echo "::notice::未配置 DOCKERHUB_TOKEN，降级为验证模式（只构建 + 冒烟，不推送）"
+          fi
+          if [ "${EVENT}" = "push" ] && [ "${REF_TYPE}" = "branch" ]; then
+            can_push=false
+            echo "::notice::分支推送只做验证构建，不推送镜像"
+          fi
+          if [ "${EVENT}" = "workflow_dispatch" ] && [ "${INPUT_PUSH}" = "false" ]; then
+            can_push=false
+            echo "::notice::已取消 push_image，只构建 + 冒烟"
+          fi
+          echo "can_push=${can_push}" >> "$GITHUB_OUTPUT"
+
+          if [ -z "${VERSION}" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "reason=未解析到版本号" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
+            "https://hub.docker.com/v2/repositories/${IMAGE}/tags/${VERSION}" || echo "000")
+
+          # 验证模式下即使镜像已存在也要构建，否则冒烟测试无对象可跑
+          if [ "${code}" = "200" ] && [ "${FORCE}" != "true" ] && [ "${PINNED}" != "true" ] && [ "${can_push}" = "true" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "reason=${IMAGE}:${VERSION} 已存在，跳过" >> "$GITHUB_OUTPUT"
+            echo "::notice::镜像已是最新（${VERSION}），跳过构建"
+            exit 0
+          fi
+
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "reason=Docker Hub tag 查询结果=${code}，can_push=${can_push}，开始构建 ${VERSION}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: 构建并推送
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 打印上游信息
+        run: |
+          {
+            echo "### VirtuaMesh Server ${VERSION}"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            echo "| 版本 | \`${VERSION}\` |"
+            echo "| 服务端包 | ${SERVER_URL} |"
+            echo "| Web 管理台 | ${WEB_URL:-（缺失，/manager 将 404）} |"
+            echo "| SHA256 | \`${SHA256:-未校验}\` |"
+            echo "| 判断依据 | ${REASON} |"
+            echo "| 模式 | $([ "${CAN_PUSH}" = "true" ] && echo '构建并推送' || echo '仅验证（不推送）') |"
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SERVER_URL: ${{ needs.check.outputs.server_url }}
+          WEB_URL: ${{ needs.check.outputs.web_url }}
+          SHA256: ${{ needs.check.outputs.sha256 }}
+          REASON: ${{ needs.check.outputs.reason }}
+          CAN_PUSH: ${{ needs.check.outputs.can_push }}
+
+      - name: 登录 Docker Hub
+        if: needs.check.outputs.can_push == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 登录 GHCR
+        if: needs.check.outputs.can_push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+        if: needs.check.outputs.can_push == 'true'
+
+      - name: 生成标签
+        id: meta
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          minor="${VERSION%.*.*}"          # 1.0.20261122.222600 -> 1.0
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${VERSION}"
+            echo "${IMAGE}:${minor}"
+            echo "${IMAGE}:latest"
+            echo "${GHCR_IMAGE}:${VERSION}"
+            echo "${GHCR_IMAGE}:latest"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "minor=${minor}" >> "$GITHUB_OUTPUT"
+
+      - name: 构建并推送（linux/amd64）
+        if: needs.check.outputs.can_push == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VM_VERSION=${{ needs.check.outputs.version }}
+            VM_SERVER_URL=${{ needs.check.outputs.server_url }}
+            VM_WEB_URL=${{ needs.check.outputs.web_url }}
+            VM_SHA256=${{ needs.check.outputs.sha256 }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # 无 registry 凭据时的验证构建：产物留在 runner 本地，只用于冒烟测试
+      - name: 构建镜像（验证模式，不推送）
+        if: needs.check.outputs.can_push != 'true'
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SERVER_URL: ${{ needs.check.outputs.server_url }}
+          WEB_URL: ${{ needs.check.outputs.web_url }}
+          SHA256: ${{ needs.check.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          docker build \
+            --build-arg VM_VERSION="${VERSION}" \
+            --build-arg VM_SERVER_URL="${SERVER_URL}" \
+            --build-arg VM_WEB_URL="${WEB_URL}" \
+            --build-arg VM_SHA256="${SHA256}" \
+            -t "${IMAGE}:${VERSION}" .
+          docker image inspect "${IMAGE}:${VERSION}" --format '  镜像大小: {{.Size}} bytes'
+
+      - name: 冒烟测试（启动容器并等待 /health）
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker run -d --name smoke -p 18080:58080 \
+            -e VIRTUAMESH_HOSTNAME=localhost \
+            "${IMAGE}:${VERSION}"
+          ok=0
+          for _ in $(seq 1 40); do
+            if curl -fsS -o /dev/null "http://127.0.0.1:18080/health"; then ok=1; break; fi
+            sleep 3
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error::容器 120s 内未通过 /health，构建产物不可用"
+            docker logs smoke || true
+            docker rm -f smoke || true
+            exit 1
+          fi
+          docker logs smoke | tail -n 40
+          docker rm -f smoke
+
+      - name: 创建 GitHub Release
+        if: needs.check.outputs.can_push == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.check.outputs.version }}
+          SERVER_URL: ${{ needs.check.outputs.server_url }}
+          SHA256: ${{ needs.check.outputs.sha256 }}
+          MINOR: ${{ steps.meta.outputs.minor }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            echo "Release ${tag} 已存在，跳过"
+            exit 0
+          fi
+          cat > notes.md <<EOF
+          VirtuaMesh Server **${VERSION}** 容器镜像已发布。
+
+          - Docker Hub：\`${IMAGE}:${VERSION}\`、\`${IMAGE}:${MINOR}\`、\`${IMAGE}:latest\`
+          - GHCR：\`${GHCR_IMAGE}:${VERSION}\`
+          - 官方安装包：${SERVER_URL}
+          - 安装包 SHA256：\`${SHA256:-未校验}\`
+
+          \`\`\`bash
+          docker pull ${IMAGE}:${VERSION}
+          docker run -d --name virtuamesh-server -p 58443:58443 \\
+            -v ./data:/data -e VIRTUAMESH_HOSTNAME=mesh.example.com \\
+            ${IMAGE}:${VERSION}
+          \`\`\`
+
+          端口与环境变量说明见 README。
+          EOF
+          gh release create "${tag}" --title "VirtuaMesh Server ${VERSION}" --notes-file notes.md
